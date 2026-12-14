@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import multer from 'multer';
+import { parse } from 'csv-parse/sync';
 import { z } from 'zod';
 import { AttendanceRecord } from '../models/Attendance.js';
 import Employee from '../models/Employee.js';
@@ -9,6 +11,7 @@ import { audit } from '../utils/audit.js';
 import { companyDate, monthRange } from '../utils/dates.js';
 import { recompute, getOrCreateRecord, type AttendanceDoc } from '../services/attendance.js';
 import type { Types } from 'mongoose';
+import { errorMessage } from '../utils/http.js';
 import { fullName, type PersonRef } from '../types/refs.js';
 
 interface ShiftRef {
@@ -32,10 +35,19 @@ interface RecordView {
   overtimeStatus?: string | null;
   flags?: string[];
 }
+
+interface ImportRow {
+  employeeId?: string;
+  timestamp?: string;
+  direction?: string;
+  deviceId?: string;
+  externalId?: string;
+}
 import { createApproval } from '../services/approvals.js';
 import { notifyEmployees } from '../utils/notify.js';
 
 const router = Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 const dateRx = /^\d{4}-\d{2}-\d{2}$/;
 
 function approverSteps(emp: { manager?: Types.ObjectId | null }) {
@@ -201,6 +213,49 @@ router.get(
     if (scope) filter.requester = { $in: scope };
     const items = await ApprovalRequest.find(filter).populate<{ requester: PersonRef | null }>('requester', 'firstName lastName employeeId').sort({ createdAt: -1 }).limit(50).lean();
     res.json(items.map((a) => ({ id: a._id, employee: a.requester && fullName(a.requester), ...(a.payload as object), status: a.status, createdAt: a.createdAt })));
+  })
+);
+
+// Biometric / device import with validation and deduplication (FR-ATT-05).
+router.post(
+  '/import',
+  authorize('attendance.manage'),
+  upload.single('file'),
+  asyncHandler(async (req, res) => {
+    if (!req.file) throw badRequest('Choose a CSV file (employeeId,timestamp,direction,deviceId,externalId)');
+    let rows: ImportRow[];
+    try {
+      rows = parse(req.file.buffer.toString('utf8'), { columns: true, skip_empty_lines: true, bom: true, trim: true });
+    } catch (e) {
+      throw badRequest(`Could not read the CSV: ${errorMessage(e)}`);
+    }
+    const emps = new Map((await Employee.find({}, 'employeeId').lean()).map((e) => [e.employeeId, e._id]));
+    const result = { total: rows.length, imported: 0, duplicates: 0, errors: [] as Array<{ row: number; error: string }> };
+    const touched = new Map<string, AttendanceDoc>();
+    for (const [i, r] of rows.entries()) {
+      const empId = emps.get(r.employeeId ?? '');
+      const at = new Date(r.timestamp ?? '');
+      if (!empId) { result.errors.push({ row: i + 2, error: `Unknown employee ${r.employeeId}` }); continue; }
+      if (Number.isNaN(at.getTime())) { result.errors.push({ row: i + 2, error: 'Invalid timestamp (use ISO 8601 with offset)' }); continue; }
+      const direction = r.direction;
+      if (direction !== 'in' && direction !== 'out') { result.errors.push({ row: i + 2, error: 'direction must be in or out' }); continue; }
+      if (at > new Date()) { result.errors.push({ row: i + 2, error: 'Timestamp is in the future' }); continue; }
+      const date = companyDate(at);
+      const key = `${empId}:${date}`;
+      const record = touched.get(key) || (await getOrCreateRecord(empId, date));
+      const dup = record.punches.some((p) => (r.externalId && p.externalId === r.externalId) || (p.at.getTime() === at.getTime() && p.direction === direction));
+      if (dup) { result.duplicates += 1; continue; }
+      record.punches.push({ at, direction, source: 'biometric', deviceId: r.deviceId, externalId: r.externalId });
+      touched.set(key, record);
+      result.imported += 1;
+    }
+    for (const record of touched.values()) {
+      await recompute(record);
+      await record.save();
+      await ensureOvertimeApproval(record);
+    }
+    await audit(req, { action: 'attendance.biometric_import', category: 'attendance', after: { ...result, errors: result.errors.length } });
+    res.json(result);
   })
 );
 
