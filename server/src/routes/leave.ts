@@ -5,7 +5,7 @@ import { LeaveType, LeaveBalance, LeaveRequest, Holiday, availableOf } from '../
 import { fullName, type NamedRef, type PersonRef } from '../types/refs.js';
 import Employee from '../models/Employee.js';
 import { ApprovalRequest } from '../models/Workflow.js';
-import { can, employeeScope, assertInScope } from '../middleware/auth.js';
+import { authorize, can, employeeScope, assertInScope } from '../middleware/auth.js';
 import { asyncHandler, validate, badRequest, notFound, forbidden } from '../utils/http.js';
 import { audit } from '../utils/audit.js';
 import { companyDate, dateRangeLabel } from '../utils/dates.js';
@@ -248,6 +248,93 @@ router.get(
       ...leaves.map((l) => ({ kind: 'leave', id: l._id, title: `${fullName(l.employee)} (${l.leaveType?.name})`, startDate: l.startDate, endDate: l.endDate, status: l.status })),
     ].sort((a, b) => a.startDate.localeCompare(b.startDate));
     res.json(items);
+  })
+);
+
+router.get(
+  '/holidays',
+  asyncHandler(async (req, res) => {
+    res.json(await Holiday.find().sort({ date: 1 }).lean());
+  })
+);
+
+router.post(
+  '/holidays',
+  authorize('leave.manage'),
+  asyncHandler(async (req, res) => {
+    const b = validate(z.object({ name: z.string().min(1, 'Required'), date: z.string().regex(dateRx, 'Required'), scopeLabel: z.string().optional(), branches: z.array(z.string()).default([]), type: z.enum(['public', 'company', 'optional']).default('public') }), req.body);
+    const h = await Holiday.create(b);
+    await audit(req, { action: 'leave.holiday_created', category: 'leave', entity: 'Holiday', entityId: h._id, after: b });
+    res.status(201).json(h);
+  })
+);
+
+router.delete(
+  '/holidays/:id',
+  authorize('leave.manage'),
+  asyncHandler(async (req, res) => {
+    const h = await Holiday.findByIdAndDelete(req.params.id);
+    if (!h) throw notFound();
+    await audit(req, { action: 'leave.holiday_deleted', category: 'leave', entity: 'Holiday', entityId: h._id, before: { name: h.name, date: h.date } });
+    res.json({ ok: true });
+  })
+);
+
+// Accrual posting for a year (FR-LEV-08). Idempotent: existing balances are not re-credited.
+router.post(
+  '/accrual',
+  authorize('leave.manage'),
+  asyncHandler(async (req, res) => {
+    const { year } = validate(z.object({ year: z.number().int().min(2000).max(2100) }), req.body);
+    const types = await LeaveType.find({ active: true, annualQuota: { $gt: 0 } }).lean();
+    const emps = await Employee.find({ status: { $in: ['probation', 'active', 'notice'] } }, '_id').lean();
+    let created = 0;
+    for (const e of emps) {
+      for (const t of types) {
+        const r = await LeaveBalance.updateOne(
+          { employee: e._id, leaveType: t._id, year },
+          { $setOnInsert: { entitled: t.annualQuota, ledger: [{ at: new Date(), change: t.annualQuota, reason: `Annual accrual ${year}`, by: req.user.email }] } },
+          { upsert: true }
+        );
+        created += r.upsertedCount;
+      }
+    }
+    await audit(req, { action: 'leave.accrual_posted', category: 'leave', after: { year, balancesCreated: created } });
+    res.json({ year, balancesCreated: created });
+  })
+);
+
+// Year-end carry-forward and lapse (FR-LEV-08). Re-running is safe.
+router.post(
+  '/year-end',
+  authorize('leave.manage'),
+  asyncHandler(async (req, res) => {
+    const { year } = validate(z.object({ year: z.number().int().min(2000).max(2100) }), req.body);
+    const types = new Map((await LeaveType.find().lean()).map((t) => [String(t._id), t]));
+    const bals = await LeaveBalance.find({ year });
+    const summary = { processed: 0, carried: 0, lapsed: 0, skipped: 0 };
+    for (const bal of bals) {
+      const t = types.get(String(bal.leaveType));
+      const next = await getBalance(bal.employee, bal.leaveType, year + 1);
+      if (next.ledger.some((l) => l.reason === `Carry-forward from ${year}`)) {
+        summary.skipped += 1;
+        continue;
+      }
+      const available = Math.max(0, availableOf(bal));
+      const carry = Math.min(available, t?.carryForwardMax ?? 0);
+      next.carriedForward = carry;
+      ledger(next, carry, `Carry-forward from ${year}`, req.user.email);
+      if (available - carry > 0) {
+        bal.adjusted -= available - carry;
+        ledger(bal, -(available - carry), `Lapsed at year-end ${year}`, req.user.email);
+      }
+      await Promise.all([next.save(), bal.save()]);
+      summary.processed += 1;
+      summary.carried += carry;
+      summary.lapsed += available - carry;
+    }
+    await audit(req, { action: 'leave.year_end', category: 'leave', after: { year, ...summary } });
+    res.json({ year, ...summary });
   })
 );
 
