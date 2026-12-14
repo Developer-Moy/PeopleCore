@@ -3,9 +3,10 @@ import { z } from 'zod';
 import { AttendanceRecord } from '../models/Attendance.js';
 import Employee from '../models/Employee.js';
 import { ApprovalRequest } from '../models/Workflow.js';
-import { asyncHandler, validate, badRequest } from '../utils/http.js';
+import { authorize, employeeScope } from '../middleware/auth.js';
+import { asyncHandler, validate, badRequest, paginate } from '../utils/http.js';
 import { audit } from '../utils/audit.js';
-import { companyDate } from '../utils/dates.js';
+import { companyDate, monthRange } from '../utils/dates.js';
 import { recompute, getOrCreateRecord, type AttendanceDoc } from '../services/attendance.js';
 import type { Types } from 'mongoose';
 import { fullName, type PersonRef } from '../types/refs.js';
@@ -35,6 +36,7 @@ import { createApproval } from '../services/approvals.js';
 import { notifyEmployees } from '../utils/notify.js';
 
 const router = Router();
+const dateRx = /^\d{4}-\d{2}-\d{2}$/;
 
 function approverSteps(emp: { manager?: Types.ObjectId | null }) {
   return emp.manager ? [{ label: 'Manager review', approver: emp.manager }] : [{ label: 'HR review', approverRole: 'HR_ADMIN' }];
@@ -108,6 +110,58 @@ router.post(
     await ensureOvertimeApproval(record);
     await audit(req, { action: `attendance.check_${direction}`, category: 'attendance', entity: 'AttendanceRecord', entityId: record._id });
     res.json({ at: now, direction, status: record.status });
+  })
+);
+
+router.get(
+  '/summary',
+  authorize('attendance.read'),
+  asyncHandler(async (req, res) => {
+    const date = req.query.date && dateRx.test(req.query.date) ? req.query.date : companyDate();
+    const scope = await employeeScope(req.user);
+    const empFilter: Record<string, unknown> = { status: { $in: ['probation', 'active', 'notice'] } };
+    if (scope) empFilter._id = { $in: scope };
+    const empIds = (await Employee.find(empFilter, '_id').lean()).map((e) => e._id);
+    const counts = await AttendanceRecord.aggregate<{ _id: string; n: number }>([{ $match: { date, employee: { $in: empIds } } }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
+    const by = Object.fromEntries(counts.map((c) => [c._id, c.n]));
+    const [y = 0, m = 1] = date.split('-').map(Number);
+    const { start, end } = monthRange(y, m);
+    const ot = await AttendanceRecord.aggregate([
+      { $match: { employee: { $in: empIds }, date: { $gte: start, $lte: end }, overtimeStatus: { $in: ['pending', 'approved'] } } },
+      { $group: { _id: '$overtimeStatus', hours: { $sum: '$overtimeHours' } } },
+    ]);
+    const otBy = Object.fromEntries(ot.map((o) => [o._id, o.hours]));
+    const present = (by.present || 0) + (by.late || 0) + (by.half_day || 0);
+    res.json({
+      date,
+      headcount: empIds.length,
+      present,
+      late: (by.late || 0) + (by.half_day || 0),
+      exceptions: by.exception || 0,
+      onLeave: by.on_leave || 0,
+      totalPunched: counts.reduce((s, c) => s + c.n, 0),
+      rate: empIds.length ? Math.round((present / empIds.length) * 100) : 0,
+      overtimePendingHours: otBy.pending || 0,
+      overtimeApprovedHours: otBy.approved || 0,
+    });
+  })
+);
+
+router.get(
+  '/daily',
+  authorize('attendance.read'),
+  asyncHandler(async (req, res) => {
+    const date = req.query.date && dateRx.test(req.query.date) ? req.query.date : companyDate();
+    const { page, limit, skip } = paginate(req.query);
+    const scope = await employeeScope(req.user);
+    const filter: Record<string, unknown> = { date };
+    if (scope) filter.employee = { $in: scope };
+    if (req.query.status && req.query.status !== 'all') filter.status = req.query.status === 'late' ? { $in: ['late', 'half_day'] } : req.query.status;
+    const [items, total] = await Promise.all([
+      AttendanceRecord.find(filter).populate<{ employee: PersonRef | null }>('employee', 'firstName lastName employeeId').populate<{ shift: ShiftRef | null }>('shift').sort({ status: 1 }).skip(skip).limit(limit).lean(),
+      AttendanceRecord.countDocuments(filter),
+    ]);
+    res.json({ date, items: items.map(shapeRecord), total, page, pages: Math.ceil(total / limit) });
   })
 );
 
