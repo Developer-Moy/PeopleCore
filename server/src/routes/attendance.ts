@@ -2,11 +2,12 @@ import { Router } from 'express';
 import multer from 'multer';
 import { parse } from 'csv-parse/sync';
 import { z } from 'zod';
-import { AttendanceRecord } from '../models/Attendance.js';
+import mongoose from 'mongoose';
+import { AttendanceRecord, Shift } from '../models/Attendance.js';
 import Employee from '../models/Employee.js';
 import { ApprovalRequest } from '../models/Workflow.js';
 import { authorize, employeeScope } from '../middleware/auth.js';
-import { asyncHandler, validate, badRequest, paginate } from '../utils/http.js';
+import { asyncHandler, validate, badRequest, notFound, paginate } from '../utils/http.js';
 import { audit } from '../utils/audit.js';
 import { companyDate, monthRange } from '../utils/dates.js';
 import { recompute, getOrCreateRecord, type AttendanceDoc } from '../services/attendance.js';
@@ -256,6 +257,44 @@ router.post(
     }
     await audit(req, { action: 'attendance.biometric_import', category: 'attendance', after: { ...result, errors: result.errors.length } });
     res.json(result);
+  })
+);
+
+router.get(
+  '/shifts',
+  authorize('attendance.read', 'attendance.manage'),
+  asyncHandler(async (req, res) => {
+    const shifts = await Shift.find({ active: true }).lean();
+    const counts = await Employee.aggregate([{ $match: { status: { $in: ['probation', 'active', 'notice'] } } }, { $group: { _id: '$shift', n: { $sum: 1 } } }]);
+    const by = new Map(counts.map((c) => [String(c._id), c.n]));
+    res.json(shifts.map((s) => ({ ...s, id: s._id, assigned: by.get(String(s._id)) || 0 })));
+  })
+);
+
+router.post(
+  '/shifts',
+  authorize('attendance.manage'),
+  asyncHandler(async (req, res) => {
+    const b = validate(
+      z.object({ code: z.string().min(1), name: z.string().min(1), type: z.enum(['fixed', 'flexible', 'rotating', 'split', 'overnight']), start: z.string().regex(/^\d{2}:\d{2}$/), end: z.string().regex(/^\d{2}:\d{2}$/), graceMinutes: z.number().int().min(0).max(120).default(15) }),
+      req.body
+    );
+    const shift = await Shift.create(b);
+    await audit(req, { action: 'attendance.shift_created', category: 'attendance', entity: 'Shift', entityId: shift._id, after: b });
+    res.status(201).json(shift);
+  })
+);
+
+router.post(
+  '/shifts/:id/assign',
+  authorize('attendance.manage'),
+  asyncHandler(async (req, res) => {
+    const { employeeIds } = validate(z.object({ employeeIds: z.array(z.string().refine(mongoose.isValidObjectId)).min(1) }), req.body);
+    const shift = await Shift.findById(req.params.id);
+    if (!shift) throw notFound('Shift not found');
+    const r = await Employee.updateMany({ _id: { $in: employeeIds } }, { shift: shift._id });
+    await audit(req, { action: 'attendance.shift_assigned', category: 'attendance', entity: 'Shift', entityId: shift._id, after: { employees: employeeIds.length } });
+    res.json({ assigned: r.modifiedCount });
   })
 );
 
