@@ -1,7 +1,9 @@
 'use client';
 
+import { errorMessage } from '@/lib/forms';
 import { useEffect, useState } from 'react';
 import { Plane, BriefcaseMedical, ClipboardClock, CalendarCheck } from 'lucide-react';
+import { useAuth } from '@/lib/auth';
 import type { BalanceRow } from '@/lib/types';
 
 type LeaveMode = 'full' | 'half' | 'hourly';
@@ -14,11 +16,12 @@ interface LeaveSummary {
   nextHoliday: { name: string; date: string; scope?: string } | null;
   myBalances: BalanceRow[];
 }
+interface MyLeave { id: string; leaveType?: string; startDate: string; endDate: string; mode: LeaveMode; days: number; reason?: string; status: string; createdAt: string }
 interface CalendarItem { kind: 'holiday' | 'leave'; id: string; title: string; startDate: string; endDate: string; status: string }
 type LeaveFilter = 'all' | 'pending' | 'approved' | 'holidays';
 import { api, useApi } from '@/lib/api';
 import { fmtDate, fmtRange, today } from '@/lib/format';
-import { Async, Badge, CountBar, Field, ModuleCard, PageHeader, useForm, useToast } from '@/components/ui';
+import { Async, Badge, CountBar, Field, ModuleCard, PageHeader, useConfirm, useForm, useToast } from '@/components/ui';
 
 function ApplyLeave({ balances, onSubmitted }: { balances: BalanceRow[]; onSubmitted: () => void }) {
   const toast = useToast();
@@ -93,7 +96,58 @@ function ApplyLeave({ balances, onSubmitted }: { balances: BalanceRow[]; onSubmi
   );
 }
 
+function MyRequests({ version, onChanged }: { version: number; onChanged: () => void }) {
+  const toast = useToast();
+  const [confirm, dialog] = useConfirm();
+  const mine = useApi<MyLeave[]>(`/leave/requests?mine=true&v=${version}`);
+  return (
+    <section className="panel">
+      <h2 className="panel-title" style={{ marginBottom: 16 }}>My Leave Requests</h2>
+      <Async state={mine} empty={(d) => !d.length}>
+        {(d) => (
+          <table className="table dense">
+            <thead><tr><th>Type</th><th>Dates</th><th>Days</th><th>Status</th><th className="right">Action</th></tr></thead>
+            <tbody>
+              {d.map((l) => (
+                <tr key={l.id}>
+                  <td className="strong">{l.leaveType}</td>
+                  <td>{fmtRange(l.startDate, l.endDate)}</td>
+                  <td>{l.days}</td>
+                  <td><Badge status={l.status} /></td>
+                  <td className="right">
+                    {(l.status === 'pending' || (l.status === 'approved' && l.startDate > today())) && (
+                      <button
+                        className="link"
+                        onClick={async () => {
+                          if (!(await confirm({ title: 'Cancel leave?', message: `Cancel ${l.leaveType} on ${fmtRange(l.startDate, l.endDate)}? ${l.status === 'approved' ? 'Your manager must approve the cancellation.' : ''}`, confirmLabel: 'Cancel leave', danger: true }))) return;
+                          try {
+                            const r = await api<{ status: string }>(`/leave/requests/${l.id}/cancel`, { method: 'POST' });
+                            toast(r.status === 'cancelled' ? 'Leave cancelled; balance restored' : 'Cancellation sent for approval');
+                            onChanged();
+                          } catch (e) {
+                            toast(errorMessage(e), 'error');
+                          }
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Async>
+      {dialog}
+    </section>
+  );
+}
+
 export default function Leave() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [confirm, dialog] = useConfirm();
   const [version, setVersion] = useState(0);
   const summary = useApi<LeaveSummary>(`/leave/summary?v=${version}`);
   const calendar = useApi<CalendarItem[]>(`/leave/calendar?v=${version}`);
@@ -103,9 +157,23 @@ export default function Leave() {
   const refresh = () => setVersion((v) => v + 1);
   const calItems = (calendar.data || []).filter((c) => filter === 'all' || (filter === 'holidays' ? c.kind === 'holiday' : c.kind === 'leave' && c.status === filter));
 
+  const yearEnd = async () => {
+    const year = Number(today().slice(0, 4));
+    if (!(await confirm({ title: `Run ${year} year-end reconciliation?`, message: `Carries forward eligible ${year} balances into ${year + 1} up to each type's cap and lapses the rest. Safe to re-run.`, confirmLabel: 'Run reconciliation' }))) return;
+    try {
+      const r = await api<{ processed: number; carried: number; lapsed: number; skipped?: number }>('/leave/year-end', { method: 'POST', body: { year } });
+      toast(`Processed ${r.processed} balances · ${r.carried} days carried · ${r.lapsed} lapsed${r.skipped ? ` · ${r.skipped} already done` : ''}`);
+      refresh();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  };
+
   return (
     <>
-      <PageHeader title="Leave & Holiday Management" subtitle="Accrual balances, full/half-day/hourly leave applications, team calendar & holiday policies (FR-LEV-01 – FR-LEV-12)" />
+      <PageHeader title="Leave & Holiday Management" subtitle="Accrual balances, full/half-day/hourly leave applications, team calendar & holiday policies (FR-LEV-01 – FR-LEV-12)">
+        {can('leave.manage') && <button className="btn primary" onClick={yearEnd}>Run Year-End Reconciliation</button>}
+      </PageHeader>
       <CountBar<LeaveFilter>
         items={[
           { key: 'all', label: 'All Requests', count: s?.all },
@@ -166,6 +234,8 @@ export default function Leave() {
           </Async>
         </section>
       </div>
+      {!!s?.myBalances?.length && <MyRequests version={version} onChanged={refresh} />}
+      {dialog}
     </>
   );
 }
