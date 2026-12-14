@@ -1,7 +1,7 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Types } from 'mongoose';
-import { setupDb, teardownDb, must } from './helpers.js';
+import { setupDb, teardownDb, login, must, EMAILS } from './helpers.js';
 import { AttendanceRecord, Shift } from '../src/models/Attendance.js';
 import { recompute } from '../src/services/attendance.js';
 
@@ -65,5 +65,22 @@ describe('attendance rules (FR-ATT-02, FR-ATT-04, FR-ATT-07)', () => {
   test('multiple in/out pairs are summed', async () => {
     const r = await recompute(record(gen, [[DAY, '09:00', 'in'], [DAY, '13:00', 'out'], [DAY, '14:00', 'in'], [DAY, '18:00', 'out']]));
     assert.equal(r.workedMinutes, 480);
+  });
+});
+
+describe('web punches (FR-ATT-01)', () => {
+  test('a web punch is stamped with server time, not a client-supplied time', async () => {
+    const imran = await login(EMAILS.imran);
+    const before = Date.now();
+    const res = await imran.post('/api/attendance/punch').send({ direction: 'in', at: '2020-01-01T00:00:00Z' });
+    assert.equal(res.status, 200);
+    const stamped = new Date(res.body.at).getTime();
+    assert.ok(stamped >= before - 1000 && stamped <= Date.now() + 1000);
+  });
+
+  test('a correction request cannot be dated in the future', async () => {
+    const imran = await login(EMAILS.imran);
+    const res = await imran.post('/api/attendance/corrections').send({ date: '2099-01-01', time: '18:00', direction: 'out', reason: 'Forgot' });
+    assert.equal(res.status, 400);
   });
 });
