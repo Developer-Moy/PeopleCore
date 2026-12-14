@@ -52,3 +52,37 @@ leaveBalanceSchema.virtual('available').get(function available(this: BalanceFigu
 });
 leaveBalanceSchema.index({ employee: 1, leaveType: 1, year: 1 }, { unique: true });
 export const LeaveBalance = mongoose.model('LeaveBalance', leaveBalanceSchema);
+
+const leaveRequestSchema = new mongoose.Schema(
+  {
+    employee: { type: ObjectId, ref: 'Employee', required: true },
+    leaveType: { type: ObjectId, ref: 'LeaveType', required: true },
+    startDate: { type: String, required: true }, // YYYY-MM-DD
+    endDate: { type: String, required: true },
+    mode: { type: String, enum: ['full', 'half', 'hourly'], default: 'full' },
+    hours: Number,
+    days: { type: Number, required: true },
+    reason: String,
+    handoverTo: { type: ObjectId, ref: 'Employee' },
+    status: { type: String, enum: ['pending', 'approved', 'rejected', 'returned', 'cancelled'], default: 'pending' },
+    approval: { type: ObjectId, ref: 'ApprovalRequest' },
+    policyVersion: String,
+    calculation: { excludedWeekends: [String], excludedHolidays: [String] },
+  },
+  { timestamps: true }
+);
+leaveRequestSchema.index({ employee: 1, startDate: 1 });
+export const LeaveRequest = mongoose.model('LeaveRequest', leaveRequestSchema);
+
+// Holiday calendar by scope (FR-LEV-07). Empty branches = all branches.
+const holidaySchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true },
+    date: { type: String, required: true },
+    branches: [{ type: ObjectId, ref: 'OrgUnit' }],
+    scopeLabel: String,
+    type: { type: String, enum: ['public', 'company', 'optional'], default: 'public' },
+  },
+  { timestamps: true }
+);
+export const Holiday = mongoose.model('Holiday', holidaySchema);
