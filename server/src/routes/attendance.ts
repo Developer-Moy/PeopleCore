@@ -165,4 +165,43 @@ router.get(
   })
 );
 
+// Missed-punch correction with reason (FR-ATT-06).
+router.post(
+  '/corrections',
+  asyncHandler(async (req, res) => {
+    const b = validate(
+      z.object({ date: z.string().regex(dateRx, 'Required'), time: z.string().regex(/^\d{2}:\d{2}$/, 'HH:mm'), direction: z.enum(['in', 'out']), reason: z.string().min(5, 'Explain the correction').max(500) }),
+      req.body
+    );
+    if (!req.user.employee) throw badRequest('Your account is not linked to an employee record');
+    if (b.date > companyDate()) throw badRequest('Corrections cannot be in the future', { date: 'Future date' });
+    const emp = await Employee.findById(req.user.employee).lean();
+    if (!emp) throw badRequest('Your account is not linked to an employee record');
+    const approval = await createApproval({
+      type: 'attendance_correction',
+      title: `${emp.firstName} ${emp.lastName} · Missed Punch Correction`,
+      summary: `${b.date} · ${b.time} ${b.direction === 'in' ? 'In' : 'Out'} · ${b.reason}`,
+      requester: emp._id,
+      requestedBy: req.user._id,
+      payload: b,
+      steps: approverSteps(emp),
+    });
+    if (emp.manager) await notifyEmployees([emp.manager], { event: 'approval.submitted', title: 'Punch correction awaiting review', body: approval.title, link: '/approvals' });
+    await audit(req, { action: 'attendance.correction_requested', category: 'attendance', entity: 'ApprovalRequest', entityId: approval._id, after: b });
+    res.status(201).json({ id: approval._id });
+  })
+);
+
+router.get(
+  '/corrections',
+  authorize('attendance.read'),
+  asyncHandler(async (req, res) => {
+    const scope = await employeeScope(req.user);
+    const filter: Record<string, unknown> = { type: 'attendance_correction' };
+    if (scope) filter.requester = { $in: scope };
+    const items = await ApprovalRequest.find(filter).populate<{ requester: PersonRef | null }>('requester', 'firstName lastName employeeId').sort({ createdAt: -1 }).limit(50).lean();
+    res.json(items.map((a) => ({ id: a._id, employee: a.requester && fullName(a.requester), ...(a.payload as object), status: a.status, createdAt: a.createdAt })));
+  })
+);
+
 export default router;
