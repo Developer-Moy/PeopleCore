@@ -1,4 +1,6 @@
+import type { Types } from 'mongoose';
 import { AttendanceRecord, Shift } from '../models/Attendance.js';
+import Employee from '../models/Employee.js';
 import { getSetting } from '../models/Org.js';
 import { Holiday } from '../models/Leave.js';
 import { hhmmToMinutes, minutesOfDay, weekday } from '../utils/dates.js';
@@ -68,5 +70,14 @@ export async function recompute(record: AttendanceDoc): Promise<AttendanceDoc> {
     if (record.overtimeStatus !== 'approved') record.overtimeStatus = ot > 0 ? 'pending' : 'none';
   }
   record.flags = [...flags];
+  return record;
+}
+
+export async function getOrCreateRecord(employeeId: Types.ObjectId | string, date: string): Promise<AttendanceDoc> {
+  let record = await AttendanceRecord.findOne({ employee: employeeId, date });
+  if (!record) {
+    const emp = await Employee.findById(employeeId, 'shift').lean();
+    record = new AttendanceRecord({ employee: employeeId, date, shift: emp?.shift, punches: [] });
+  }
   return record;
 }
