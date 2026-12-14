@@ -14,9 +14,11 @@ interface LeaveSummary {
   nextHoliday: { name: string; date: string; scope?: string } | null;
   myBalances: BalanceRow[];
 }
+interface CalendarItem { kind: 'holiday' | 'leave'; id: string; title: string; startDate: string; endDate: string; status: string }
+type LeaveFilter = 'all' | 'pending' | 'approved' | 'holidays';
 import { api, useApi } from '@/lib/api';
-import { fmtDate, today } from '@/lib/format';
-import { Field, ModuleCard, PageHeader, useForm, useToast } from '@/components/ui';
+import { fmtDate, fmtRange, today } from '@/lib/format';
+import { Async, Badge, CountBar, Field, ModuleCard, PageHeader, useForm, useToast } from '@/components/ui';
 
 function ApplyLeave({ balances, onSubmitted }: { balances: BalanceRow[]; onSubmitted: () => void }) {
   const toast = useToast();
@@ -94,18 +96,31 @@ function ApplyLeave({ balances, onSubmitted }: { balances: BalanceRow[]; onSubmi
 export default function Leave() {
   const [version, setVersion] = useState(0);
   const summary = useApi<LeaveSummary>(`/leave/summary?v=${version}`);
+  const calendar = useApi<CalendarItem[]>(`/leave/calendar?v=${version}`);
+  const [filter, setFilter] = useState<LeaveFilter>('all');
   const s = summary.data;
   const bal = (code: string) => s?.myBalances?.find((b) => b.leaveType.code === code);
   const refresh = () => setVersion((v) => v + 1);
+  const calItems = (calendar.data || []).filter((c) => filter === 'all' || (filter === 'holidays' ? c.kind === 'holiday' : c.kind === 'leave' && c.status === filter));
 
   return (
     <>
       <PageHeader title="Leave & Holiday Management" subtitle="Accrual balances, full/half-day/hourly leave applications, team calendar & holiday policies (FR-LEV-01 – FR-LEV-12)" />
+      <CountBar<LeaveFilter>
+        items={[
+          { key: 'all', label: 'All Requests', count: s?.all },
+          { key: 'pending', label: 'Pending', count: s?.pending },
+          { key: 'approved', label: 'Approved', count: s?.approved },
+          { key: 'holidays', label: 'Holidays', count: s?.holidays },
+        ]}
+        value={filter}
+        onChange={setFilter}
+      />
       <div className="cards">
         <ModuleCard iconNode={<Plane size={20} />} color="blue" title="Annual Leave" subtitle="Accrual Balance" footLabel="Available" value={bal('ANNUAL') ? `${bal('ANNUAL')!.available.toFixed(1)} d` : '–'} />
         <ModuleCard iconNode={<BriefcaseMedical size={20} />} color="green" title="Sick Leave" subtitle="Medical & Wellness" footLabel="Available" value={bal('SICK') ? `${bal('SICK')!.available.toFixed(1)} d` : '–'} />
-        <ModuleCard iconNode={<ClipboardClock size={20} />} color="amber" title="Open Requests" subtitle="Awaiting Sign-Off" footLabel="Pending" value={s?.pending} valueClass="c-blue" />
-        <ModuleCard iconNode={<CalendarCheck size={20} />} color="navy" title="Public Holidays" subtitle="2026–2027 Calendar" footLabel="Listed" value={s?.holidays} />
+        <ModuleCard iconNode={<ClipboardClock size={20} />} color="amber" title="Open Requests" subtitle="Awaiting Sign-Off" footLabel="Pending" value={s?.pending} valueClass="c-blue" onClick={() => setFilter('pending')} />
+        <ModuleCard iconNode={<CalendarCheck size={20} />} color="navy" title="Public Holidays" subtitle="2026–2027 Calendar" footLabel="Listed" value={s?.holidays} onClick={() => setFilter('holidays')} />
       </div>
       <div className="stats">
         {['ANNUAL', 'SICK', 'CASUAL'].map((code) => {
@@ -125,7 +140,32 @@ export default function Leave() {
           <div className="stat-note">{s?.nextHoliday ? `${s.nextHoliday.name}${s.nextHoliday.scope ? ` (${s.nextHoliday.scope})` : ''}` : ''}</div>
         </div>
       </div>
-      {s?.myBalances?.length ? <ApplyLeave balances={s.myBalances} onSubmitted={refresh} /> : <section className="panel"><p className="muted">Leave applications are available to employees with a leave balance.</p></section>}
+      <div className="grid-2">
+        {s?.myBalances?.length ? <ApplyLeave balances={s.myBalances} onSubmitted={refresh} /> : <section className="panel"><p className="muted">Leave applications are available to employees with a leave balance.</p></section>}
+        <section className="panel">
+          <h2 className="panel-title" style={{ marginBottom: 16 }}>Team Leave Calendar &amp; Location Holidays</h2>
+          <Async state={calendar} rows={4}>
+            {() =>
+              calItems.length ? (
+                <table className="table">
+                  <thead><tr><th>Employee / Holiday</th><th>Dates</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {calItems.slice(0, 12).map((c) => (
+                      <tr key={c.kind + c.id}>
+                        <td className="strong">{c.title}</td>
+                        <td>{fmtRange(c.startDate, c.endDate)}</td>
+                        <td>{c.kind === 'holiday' ? <Badge kind="info">Public Holiday</Badge> : <Badge status={c.status} />}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="state">No entries for this filter.</p>
+              )
+            }
+          </Async>
+        </section>
+      </div>
     </>
   );
 }
