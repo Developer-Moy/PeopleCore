@@ -1,13 +1,19 @@
 import { Router } from 'express';
-import { type Types } from 'mongoose';
+import { z } from 'zod';
+import mongoose, { type Types } from 'mongoose';
 import { LeaveType, LeaveBalance, LeaveRequest, Holiday, availableOf } from '../models/Leave.js';
 import { fullName, type NamedRef, type PersonRef } from '../types/refs.js';
 import Employee from '../models/Employee.js';
 import { can, employeeScope, assertInScope } from '../middleware/auth.js';
-import { asyncHandler, forbidden } from '../utils/http.js';
-import { companyDate } from '../utils/dates.js';
+import { asyncHandler, validate, badRequest, forbidden } from '../utils/http.js';
+import { audit } from '../utils/audit.js';
+import { companyDate, dateRangeLabel } from '../utils/dates.js';
+import { calculateLeaveDays, getBalance, ledger } from '../services/leave.js';
+import { createApproval } from '../services/approvals.js';
+import { notifyEmployees, notifyRole } from '../utils/notify.js';
 
 const router = Router();
+const dateRx = /^\d{4}-\d{2}-\d{2}$/;
 
 router.get(
   '/types',
@@ -97,6 +103,89 @@ router.get(
         createdAt: l.createdAt,
       }))
     );
+  })
+);
+
+// Preview the day count before submitting (FR-LEV-05).
+router.post(
+  '/calculate',
+  asyncHandler(async (req, res) => {
+    const b = validate(z.object({ startDate: z.string().regex(dateRx), endDate: z.string().regex(dateRx), mode: z.enum(['full', 'half', 'hourly']).default('full'), hours: z.number().optional() }), req.body);
+    if (b.endDate < b.startDate) throw badRequest('End date must be on or after start date', { endDate: 'Before start date' });
+    if (!req.user.employee) throw badRequest('Your account is not linked to an employee record');
+    res.json(await calculateLeaveDays({ employeeId: req.user.employee, ...b }));
+  })
+);
+
+router.post(
+  '/requests',
+  asyncHandler(async (req, res) => {
+    const b = validate(
+      z.object({
+        leaveType: z.string().refine(mongoose.isValidObjectId, 'Select a leave type'),
+        startDate: z.string().regex(dateRx, 'Select a start date'),
+        endDate: z.string().regex(dateRx, 'Select an end date'),
+        mode: z.enum(['full', 'half', 'hourly']).default('full'),
+        hours: z.number().min(1).max(8).optional(),
+        reason: z.string().max(1000).optional(),
+        handoverTo: z.string().refine(mongoose.isValidObjectId).optional(),
+      }),
+      req.body
+    );
+    if (!req.user.employee) throw badRequest('Your account is not linked to an employee record');
+    if (b.endDate < b.startDate) throw badRequest('End date must be on or after start date', { endDate: 'Before start date' });
+    const type = await LeaveType.findById(b.leaveType);
+    if (!type?.active) throw badRequest('Unknown leave type', { leaveType: 'Unknown' });
+    if (b.mode === 'hourly' && !type.allowHourly) throw badRequest(`${type.name} cannot be taken hourly`, { mode: 'Hourly not permitted' });
+    if (b.mode === 'half' && !type.allowHalfDay) throw badRequest(`${type.name} cannot be taken as half day`, { mode: 'Half day not permitted' });
+    if (b.mode === 'hourly' && !b.hours) throw badRequest('Enter the number of hours', { hours: 'Required' });
+    if (b.mode !== 'full' && b.startDate !== b.endDate) throw badRequest('Half-day and hourly leave must be a single date', { endDate: 'Must equal start date' });
+
+    const emp = await Employee.findById(req.user.employee);
+    if (!emp) throw badRequest('Your account is not linked to an employee record');
+    if (emp.status === 'probation' && !type.availableInProbation) throw badRequest(`${type.name} is not available during probation`);
+
+    const overlap = await LeaveRequest.exists({ employee: emp._id, status: { $in: ['pending', 'approved'] }, startDate: { $lte: b.endDate }, endDate: { $gte: b.startDate } });
+    if (overlap) throw badRequest('You already have leave in these dates', { startDate: 'Overlaps existing leave' });
+
+    const calc = await calculateLeaveDays({ employeeId: emp._id, ...b });
+    if (calc.days <= 0) throw badRequest('The selected dates are all weekends or holidays', { startDate: 'No working days' });
+
+    const year = Number(b.startDate.slice(0, 4));
+    const bal = await getBalance(emp._id, type._id, year);
+    // Balance overrun policy (FR-LEV-06).
+    const available = availableOf(bal);
+    if (type.paid && !type.allowNegative && calc.days > available) {
+      throw badRequest(`Not enough ${type.name} balance: ${available} day(s) available, ${calc.days} requested`, { leaveType: 'Insufficient balance' });
+    }
+
+    const leave = await LeaveRequest.create({ ...b, employee: emp._id, days: calc.days, policyVersion: type.policyVersion, calculation: { excludedWeekends: calc.excludedWeekends, excludedHolidays: calc.excludedHolidays } });
+
+    // Routing by hierarchy, duration and type (FR-LEV-03, BR-04).
+    const steps = [];
+    if (emp.manager) steps.push({ label: 'Manager approval', approver: emp.manager });
+    if (!emp.manager || calc.days > (type.hrApprovalAfterDays ?? 3)) steps.push({ label: 'HR escalation', approverRole: 'HR_ADMIN' });
+    const docNote = type.docRequiredAfterDays && calc.days > type.docRequiredAfterDays ? ' · Supporting document required' : '';
+    const approval = await createApproval({
+      type: 'leave',
+      title: `${emp.firstName} ${emp.lastName} · ${type.name} (${dateRangeLabel(b.startDate, b.endDate)})`,
+      summary: `${calc.days} day(s) · Balance after approval: ${available - calc.days} days${docNote}`,
+      requester: emp._id,
+      requestedBy: req.user._id,
+      ref: { model: 'LeaveRequest', id: leave._id },
+      payload: { days: calc.days, leaveType: type.name },
+      steps,
+    });
+    leave.approval = approval._id;
+    await leave.save();
+    bal.pending += calc.days;
+    ledger(bal, 0, `Request ${b.startDate}–${b.endDate} pending (${calc.days} d)`, req.user.email);
+    await bal.save();
+
+    if (emp.manager) await notifyEmployees([emp.manager], { event: 'approval.submitted', title: 'Leave request awaiting approval', body: approval.title, link: '/approvals' });
+    else await notifyRole('HR_ADMIN', { event: 'approval.submitted', title: 'Leave request awaiting approval', body: approval.title, link: '/approvals' });
+    await audit(req, { action: 'leave.requested', category: 'leave', entity: 'LeaveRequest', entityId: leave._id, after: { ...b, days: calc.days } });
+    res.status(201).json({ id: leave._id, days: calc.days, status: leave.status });
   })
 );
 
