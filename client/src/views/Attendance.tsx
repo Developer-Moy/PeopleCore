@@ -2,10 +2,26 @@
 
 import { errorMessage } from '@/lib/forms';
 import { useState } from 'react';
-import type { AttendanceRecordView, MyAttendanceData } from '@/lib/types';
+import { Fingerprint, Clock, TriangleAlert, Timer } from 'lucide-react';
+import { useAuth } from '@/lib/auth';
+import type { AttendanceRecordView, MyAttendanceData, Paged } from '@/lib/types';
+
+interface AttendanceSummary {
+  date: string;
+  headcount: number;
+  present: number;
+  late: number;
+  exceptions: number;
+  onLeave: number;
+  totalPunched: number;
+  rate: number;
+  overtimePendingHours: number;
+  overtimeApprovedHours: number;
+}
+type DayFilter = 'all' | 'present' | 'late' | 'exception';
 import { api, useApi } from '@/lib/api';
 import { fmtDate, fmtTime, label, today } from '@/lib/format';
-import { Async, Badge, Field, Modal, PageHeader, useForm, useToast } from '@/components/ui';
+import { Async, Badge, CountBar, Field, ModuleCard, Modal, PageHeader, Pager, useForm, useToast } from '@/components/ui';
 
 function punchesText(r: AttendanceRecordView): string {
   if (!r.punches.length) return '—';
@@ -78,5 +94,96 @@ function MyAttendance() {
 }
 
 export default function Attendance() {
-  return <MyAttendance />;
+  const { can } = useAuth();
+  if (!can('attendance.read')) return <MyAttendance />;
+  return <TeamAttendance />;
+}
+
+function TeamAttendance() {
+  const toast = useToast();
+  const [date, setDate] = useState(today());
+  const [status, setStatus] = useState<DayFilter>('all');
+  const [page, setPage] = useState(1);
+  const [correcting, setCorrecting] = useState(false);
+  const summary = useApi<AttendanceSummary>(`/attendance/summary?date=${date}`);
+  const daily = useApi<Paged<AttendanceRecordView> & { date: string }>(`/attendance/daily?date=${date}&status=${status}&page=${page}&limit=15`);
+  const me = useApi<MyAttendanceData>('/attendance/me');
+  const s = summary.data;
+
+  const punch = async () => {
+    const direction = me.data?.today?.checkedIn ? 'out' : 'in';
+    try {
+      const r = await api<{ at: string }>('/attendance/punch', { method: 'POST', body: { direction } });
+      toast(`Checked ${direction} at ${fmtTime(r.at)} (server time)`);
+      me.reload();
+      daily.reload();
+      summary.reload();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
+  return (
+    <>
+      <PageHeader title="Attendance, Shifts & Overtime" subtitle="Trusted web check-in, biometric deduplication, shift rosters, punch corrections & overtime (FR-ATT-01 – FR-ATT-10)" />
+      <div className="actions" style={{ marginTop: 16, alignItems: 'center' }}>
+        <button className="btn primary" onClick={punch} disabled={!me.data}>{me.data?.today?.checkedIn ? 'Record Web Check-Out' : 'Record Web Check-In'}</button>
+        <button className="btn" onClick={() => setCorrecting(true)}>Request Correction</button>
+        <input type="date" className="input" style={{ width: 160, height: 36, background: '#fff' }} value={date} max={today()} onChange={(e) => { setDate(e.target.value); setPage(1); }} aria-label="Attendance date" />
+      </div>
+      <CountBar<DayFilter>
+        items={[
+          { key: 'all', label: 'All Punches', count: s?.totalPunched },
+          { key: 'present', label: 'Present', count: s?.present },
+          { key: 'late', label: 'Late / Grace', count: s?.late },
+          { key: 'exception', label: 'Exceptions', count: s?.exceptions },
+        ]}
+        value={status}
+        onChange={(k) => { setStatus(k); setPage(1); }}
+      />
+      <div className="cards">
+        <ModuleCard iconNode={<Fingerprint size={20} />} color="green" title="Present Today" subtitle="Biometric & Web" footLabel="Rate" value={s ? `${s.rate}%` : null} onClick={() => setStatus('present')} />
+        <ModuleCard iconNode={<Clock size={20} />} color="amber" title="Late / Grace" subtitle="15-Min Grace Window" footLabel="Count" value={s?.late} onClick={() => setStatus('late')} />
+        <ModuleCard iconNode={<TriangleAlert size={20} />} color="red" title="Missed Punches" subtitle="Needs Verification" footLabel="Open" value={s?.exceptions} valueClass="c-red" onClick={() => setStatus('exception')} />
+        <ModuleCard iconNode={<Timer size={20} />} color="blue" title="Overtime Queue" subtitle="Weekend & Extra Hrs" footLabel="Pending" value={s ? `${s.overtimePendingHours} hrs` : null} valueClass="c-blue" />
+      </div>
+      <div className="stats">
+        <div className="stat"><div className="stat-label">Present Today</div><div className="stat-value c-green">{s ? `${s.present} / ${s.headcount}` : '–'}</div></div>
+        <div className="stat"><div className="stat-label">Late / Half-Day</div><div className="stat-value c-amber">{s?.late ?? '–'}</div></div>
+        <div className="stat"><div className="stat-label">Missing Punch Exceptions</div><div className="stat-value c-red">{s?.exceptions ?? '–'}</div></div>
+        <div className="stat"><div className="stat-label">Approved Overtime ({fmtDate(date).split(' ')[1]})</div><div className="stat-value c-blue">{s ? `${s.overtimeApprovedHours} hrs` : '–'}</div></div>
+      </div>
+
+      <section className="panel">
+        <h2 className="panel-title" style={{ marginBottom: 16 }}>Daily Attendance Log</h2>
+        <Async state={daily} empty={(d) => !d.items.length}>
+          {(d) => (
+            <>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>Employee</th><th>Assigned Shift</th><th>Punches (Source)</th><th>Status</th><th className="right">Overtime</th></tr></thead>
+                  <tbody>
+                    {d.items.map((r) => (
+                      <tr key={r.id}>
+                        <td className="strong">{r.employee?.name}</td>
+                        <td>{r.shift ? `${r.shift.name} (${r.shift.start}–${r.shift.end})` : '—'}</td>
+                        <td className="mono" style={{ fontSize: 12 }}>{punchesText(r)}</td>
+                        <td><Badge status={r.status} /></td>
+                        <td className={`right ${r.overtimeStatus === 'approved' ? 'c-blue' : ''}`}>{r.overtimeHours.toFixed(1)} hrs{r.overtimeHours > 0 && ` (${label(r.overtimeStatus)})`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-foot" style={{ borderTop: 0 }}>
+                <span>{d.total} records for {fmtDate(d.date)}</span>
+                <Pager page={d.page} pages={d.pages} onChange={setPage} />
+              </div>
+            </>
+          )}
+        </Async>
+      </section>
+      {correcting && <CorrectionModal onClose={() => setCorrecting(false)} />}
+    </>
+  );
 }
