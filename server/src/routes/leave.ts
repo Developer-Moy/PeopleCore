@@ -4,8 +4,9 @@ import mongoose, { type Types } from 'mongoose';
 import { LeaveType, LeaveBalance, LeaveRequest, Holiday, availableOf } from '../models/Leave.js';
 import { fullName, type NamedRef, type PersonRef } from '../types/refs.js';
 import Employee from '../models/Employee.js';
+import { ApprovalRequest } from '../models/Workflow.js';
 import { can, employeeScope, assertInScope } from '../middleware/auth.js';
-import { asyncHandler, validate, badRequest, forbidden } from '../utils/http.js';
+import { asyncHandler, validate, badRequest, notFound, forbidden } from '../utils/http.js';
 import { audit } from '../utils/audit.js';
 import { companyDate, dateRangeLabel } from '../utils/dates.js';
 import { calculateLeaveDays, getBalance, ledger } from '../services/leave.js';
@@ -186,6 +187,67 @@ router.post(
     else await notifyRole('HR_ADMIN', { event: 'approval.submitted', title: 'Leave request awaiting approval', body: approval.title, link: '/approvals' });
     await audit(req, { action: 'leave.requested', category: 'leave', entity: 'LeaveRequest', entityId: leave._id, after: { ...b, days: calc.days } });
     res.status(201).json({ id: leave._id, days: calc.days, status: leave.status });
+  })
+);
+
+// Cancellation (FR-LEV-09): pending → cancelled immediately; approved future leave → approval.
+router.post(
+  '/requests/:id/cancel',
+  asyncHandler(async (req, res) => {
+    const leave = await LeaveRequest.findById(req.params.id);
+    if (!leave) throw notFound();
+    if (String(leave.employee) !== String(req.user.employee)) throw forbidden('You can only cancel your own leave');
+    const bal = await getBalance(leave.employee, leave.leaveType, Number(leave.startDate.slice(0, 4)));
+    if (leave.status === 'pending') {
+      leave.status = 'cancelled';
+      bal.pending = Math.max(0, bal.pending - leave.days);
+      ledger(bal, 0, `Pending request ${leave.startDate} cancelled`, req.user.email);
+      await ApprovalRequest.updateOne({ _id: leave.approval }, { status: 'cancelled' });
+      await Promise.all([leave.save(), bal.save()]);
+      await audit(req, { action: 'leave.cancelled', category: 'leave', entity: 'LeaveRequest', entityId: leave._id });
+      return res.json({ status: 'cancelled' });
+    }
+    if (leave.status === 'approved') {
+      if (leave.startDate <= companyDate()) throw badRequest('Leave that has started cannot be cancelled here; contact HR');
+      const emp = await Employee.findById(leave.employee).lean();
+      if (!emp) throw notFound('Employee not found');
+      await createApproval({
+        type: 'leave_cancellation',
+        title: `${emp.firstName} ${emp.lastName} · Cancel leave ${leave.startDate}`,
+        summary: `${leave.days} day(s) will be restored`,
+        requester: emp._id,
+        requestedBy: req.user._id,
+        ref: { model: 'LeaveRequest', id: leave._id },
+        steps: emp.manager ? [{ label: 'Manager approval', approver: emp.manager }] : [{ label: 'HR approval', approverRole: 'HR_ADMIN' }],
+      });
+      return res.json({ status: 'cancellation_requested' });
+    }
+    throw badRequest(`A ${leave.status} request cannot be cancelled`);
+  })
+);
+
+// Team leave calendar + holidays (FR-LEV-10).
+router.get(
+  '/calendar',
+  asyncHandler(async (req, res) => {
+    const from = req.query.from && dateRx.test(req.query.from) ? req.query.from : companyDate();
+    const to = req.query.to && dateRx.test(req.query.to) ? req.query.to : `${Number(from.slice(0, 4)) + 1}${from.slice(4)}`;
+    const filter: Record<string, unknown> = { status: { $in: ['pending', 'approved'] }, startDate: { $lte: to }, endDate: { $gte: from } };
+    if (can(req.user, 'leave.read')) {
+      const scope = await employeeScope(req.user);
+      if (scope) filter.employee = { $in: scope };
+    } else if (req.user.employee) {
+      const me = await Employee.findById(req.user.employee, 'manager').lean();
+      const team = await Employee.find({ manager: me?.manager ?? req.user.employee }, '_id').lean();
+      filter.employee = { $in: [req.user.employee, ...team.map((t) => t._id)] };
+    }
+    const leaves = await LeaveRequest.find(filter).populate<{ employee: PersonRef }>('employee', 'firstName lastName').populate<{ leaveType: NamedRef | null }>('leaveType', 'name').sort({ startDate: 1 }).limit(100).lean();
+    const holidays = await Holiday.find({ date: { $gte: from, $lte: to } }).sort({ date: 1 }).lean();
+    const items = [
+      ...holidays.map((h) => ({ kind: 'holiday', id: h._id, title: `${h.name}${h.scopeLabel ? ` (${h.scopeLabel})` : ''}`, startDate: h.date, endDate: h.date, status: 'Public Holiday' })),
+      ...leaves.map((l) => ({ kind: 'leave', id: l._id, title: `${fullName(l.employee)} (${l.leaveType?.name})`, startDate: l.startDate, endDate: l.endDate, status: l.status })),
+    ].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    res.json(items);
   })
 );
 
