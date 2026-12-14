@@ -1,0 +1,114 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { AttendanceRecord } from '../models/Attendance.js';
+import Employee from '../models/Employee.js';
+import { ApprovalRequest } from '../models/Workflow.js';
+import { asyncHandler, validate, badRequest } from '../utils/http.js';
+import { audit } from '../utils/audit.js';
+import { companyDate } from '../utils/dates.js';
+import { recompute, getOrCreateRecord, type AttendanceDoc } from '../services/attendance.js';
+import type { Types } from 'mongoose';
+import { fullName, type PersonRef } from '../types/refs.js';
+
+interface ShiftRef {
+  name: string;
+  start: string;
+  end: string;
+  type?: string | null;
+}
+
+/** An attendance record with employee and shift optionally populated. */
+interface RecordView {
+  _id: unknown;
+  date: string;
+  employee?: PersonRef | Types.ObjectId | null;
+  shift?: ShiftRef | Types.ObjectId | null;
+  punches: Array<{ at: Date; direction: string; source: string }>;
+  status?: string | null;
+  lateMinutes?: number | null;
+  workedMinutes?: number | null;
+  overtimeHours?: number | null;
+  overtimeStatus?: string | null;
+  flags?: string[];
+}
+import { createApproval } from '../services/approvals.js';
+import { notifyEmployees } from '../utils/notify.js';
+
+const router = Router();
+
+function approverSteps(emp: { manager?: Types.ObjectId | null }) {
+  return emp.manager ? [{ label: 'Manager review', approver: emp.manager }] : [{ label: 'HR review', approverRole: 'HR_ADMIN' }];
+}
+
+/** Raise an overtime approval once per record when overtime is detected (FR-ATT-07). */
+async function ensureOvertimeApproval(record: AttendanceDoc): Promise<void> {
+  if (record.overtimeStatus !== 'pending' || record.overtimeHours <= 0) return;
+  if (await ApprovalRequest.exists({ type: 'overtime', 'ref.id': record._id, status: 'pending' })) return;
+  const emp = await Employee.findById(record.employee).lean();
+  if (!emp) return;
+  await createApproval({
+    type: 'overtime',
+    title: `${emp.firstName} ${emp.lastName} · Overtime ${record.overtimeHours} hrs`,
+    summary: `${record.date} · approved hours transfer to payroll`,
+    requester: emp._id,
+    ref: { model: 'AttendanceRecord', id: record._id },
+    payload: { date: record.date, hours: record.overtimeHours },
+    steps: approverSteps(emp),
+  });
+  if (emp.manager) await notifyEmployees([emp.manager], { event: 'approval.submitted', title: 'Overtime awaiting approval', body: `${emp.firstName} ${emp.lastName} · ${record.overtimeHours} hrs`, link: '/approvals' });
+}
+
+function shapeRecord(r: RecordView) {
+  return {
+    id: r._id,
+    date: r.date,
+    employee: r.employee && 'firstName' in r.employee ? { id: r.employee._id, name: fullName(r.employee), employeeId: r.employee.employeeId } : null,
+    shift: r.shift && 'start' in r.shift ? { name: r.shift.name, start: r.shift.start, end: r.shift.end, type: r.shift.type } : null,
+    punches: r.punches.map((p) => ({ at: p.at, direction: p.direction, source: p.source })),
+    status: r.status,
+    lateMinutes: r.lateMinutes,
+    workedMinutes: r.workedMinutes,
+    overtimeHours: r.overtimeHours,
+    overtimeStatus: r.overtimeStatus,
+    flags: r.flags,
+  };
+}
+
+// Own attendance (ESS).
+router.get(
+  '/me',
+  asyncHandler(async (req, res) => {
+    if (!req.user.employee) return res.json({ today: null, recent: [] });
+    const today = companyDate();
+    const emp = await Employee.findById(req.user.employee).populate<{ shift: ShiftRef | null }>('shift').lean();
+    const recent = await AttendanceRecord.find({ employee: req.user.employee }).sort({ date: -1 }).limit(14).populate<{ shift: ShiftRef | null }>('shift').lean();
+    const todayRec = recent.find((r) => r.date === today);
+    const last = todayRec?.punches?.slice().sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+    res.json({
+      today: { date: today, checkedIn: last?.direction === 'in', lastPunch: last || null, status: todayRec?.status || 'absent', shift: emp?.shift ? { name: emp.shift.name, start: emp.shift.start, end: emp.shift.end } : null },
+      serverTime: new Date(),
+      recent: recent.map((r) => ({ ...shapeRecord({ ...r, employee: null }) })),
+    });
+  })
+);
+
+// Web check-in/out with trusted server timestamp (FR-ATT-01).
+router.post(
+  '/punch',
+  asyncHandler(async (req, res) => {
+    const { direction } = validate(z.object({ direction: z.enum(['in', 'out']) }), req.body);
+    if (!req.user.employee) throw badRequest('Your account is not linked to an employee record');
+    const now = new Date();
+    const record = await getOrCreateRecord(req.user.employee, companyDate(now));
+    const last = record.punches.slice().sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+    if (last && last.direction === direction && now.getTime() - last.at.getTime() < 60 * 1000) throw badRequest(`You already checked ${direction} a moment ago`);
+    record.punches.push({ at: now, direction, source: 'web', ip: req.ip });
+    await recompute(record);
+    await record.save();
+    await ensureOvertimeApproval(record);
+    await audit(req, { action: `attendance.check_${direction}`, category: 'attendance', entity: 'AttendanceRecord', entityId: record._id });
+    res.json({ at: now, direction, status: record.status });
+  })
+);
+
+export default router;
