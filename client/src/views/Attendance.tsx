@@ -1,10 +1,11 @@
 'use client';
 
 import { errorMessage } from '@/lib/forms';
+import { useState } from 'react';
 import type { AttendanceRecordView, MyAttendanceData } from '@/lib/types';
 import { api, useApi } from '@/lib/api';
-import { fmtDate, fmtTime, label } from '@/lib/format';
-import { Async, Badge, PageHeader, useToast } from '@/components/ui';
+import { fmtDate, fmtTime, label, today } from '@/lib/format';
+import { Async, Badge, Field, Modal, PageHeader, useForm, useToast } from '@/components/ui';
 
 function punchesText(r: AttendanceRecordView): string {
   if (!r.punches.length) return '—';
@@ -13,9 +14,31 @@ function punchesText(r: AttendanceRecordView): string {
   return parts.join(' · ');
 }
 
+function CorrectionModal({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const f = useForm({ date: today(), time: '', direction: 'out', reason: '' });
+  const save = f.submit(async (v) => {
+    await api('/attendance/corrections', { method: 'POST', body: v });
+    toast('Correction submitted for manager review');
+    onClose();
+  });
+  return (
+    <Modal title="Missed-Punch Correction" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save} disabled={f.submitting}>Submit</button></>}>
+      {f.formError && <div className="alert error">{f.formError}</div>}
+      <div className="form-row">
+        <Field label="Date" required error={f.errors.date}>{(p) => <input {...p} type="date" className="input" max={today()} value={f.values.date} onChange={f.set('date')} />}</Field>
+        <Field label="Time" required error={f.errors.time}>{(p) => <input {...p} type="time" className="input" value={f.values.time} onChange={f.set('time')} />}</Field>
+      </div>
+      <Field label="Punch" required>{(p) => <select {...p} className="select" value={f.values.direction} onChange={f.set('direction')}><option value="in">Check in</option><option value="out">Check out</option></select>}</Field>
+      <Field label="Reason & evidence" required error={f.errors.reason}>{(p) => <textarea {...p} className="textarea" value={f.values.reason} onChange={f.set('reason')} />}</Field>
+    </Modal>
+  );
+}
+
 function MyAttendance() {
   const toast = useToast();
   const me = useApi<MyAttendanceData>('/attendance/me');
+  const [correcting, setCorrecting] = useState(false);
   const punch = async (direction: 'in' | 'out') => {
     try {
       const r = await api<{ at: string }>('/attendance/punch', { method: 'POST', body: { direction } });
@@ -29,6 +52,7 @@ function MyAttendance() {
     <>
       <PageHeader title="My Attendance" subtitle="Web check-in/out uses trusted server time. Request a correction for any missed punch (FR-ATT-01, FR-ATT-06)" />
       <div className="actions" style={{ marginTop: 16 }}>
+        <button className="btn" onClick={() => setCorrecting(true)}>Request Correction</button>
         <button className="btn primary" onClick={() => punch(me.data?.today?.checkedIn ? 'out' : 'in')} disabled={!me.data}>
           {me.data?.today?.checkedIn ? 'Record Web Check-Out' : 'Record Web Check-In'}
         </button>
@@ -48,6 +72,7 @@ function MyAttendance() {
           )}
         </Async>
       </section>
+      {correcting && <CorrectionModal onClose={() => setCorrecting(false)} />}
     </>
   );
 }
