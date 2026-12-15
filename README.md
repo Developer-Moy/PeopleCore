@@ -1,32 +1,115 @@
-# DataPollex PeopleCore HRMS
+<div align="center">
 
-Single-company Human Resource Management System implementing **DP-PC-SRS-001 v1.0** (`MongoDB · Express 5 · Next.js 16 · TypeScript`).
+# 🛡️ PeopleCore — DataPollex Enterprise HRMS
 
-- `server/` — Node.js + Express 5 + Mongoose REST API (strict ESM TypeScript)
-- `client/` — Next.js 16 App Router + TypeScript web application
+> **Single-Company Human Resource Management System (`DP-PC-SRS-001 v1.0`)**  
+> Built for end-to-end HR operations across **Employee Lifecycle, Biometric Attendance, Leave Ledger, Segregated Payroll, Approvals Inbox, Audit Logs, and Release 2 Talent Modules** — localized for **Bangladesh (`Asia/Dhaka` · `UTC+6`)**.
+
+[![Next.js 16](https://img.shields.io/badge/Next.js-16.5-0051d5?style=for-the-badge&logo=next.js)](https://nextjs.org/)
+[![React 19](https://img.shields.io/badge/React-19.3-0b1c30?style=for-the-badge&logo=react)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-0051d5?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
+[![Express 5](https://img.shields.io/badge/Express-5.3-0b1c30?style=for-the-badge&logo=express)](https://expressjs.com/)
+[![MongoDB Atlas](https://img.shields.io/badge/MongoDB-Mongoose_9.13-15803d?style=for-the-badge&logo=mongodb)](https://mongoosejs.com/)
+
+<img src="./docs/peoplecore.jpg" alt="PeopleCore Preview" width="100%" style="border-radius: 12px; margin: 20px 0;" />
+
+[🔑 **Login Credentials**](#-demo-login-credentials) • [⚡ **Quickstart**](#-quickstart-local-development) • [☁️ **Production Deploy**](#%EF%B8%8F-production-deployment-vercel--render--atlas) • [🏗️ **Architecture**](#%EF%B8%8F-technical-stack--architecture) • [📋 **SRS Coverage**](#-srs-coverage-dp-pc-srs-001-v10)
+
+</div>
 
 ---
 
-## Quick Start
+## 💡 Why PeopleCore? (Operational & Security Impact)
 
-For local development, the server automatically starts an embedded MongoDB replica set (`mongodb-memory-server`) whenever `MONGO_URI` in `server/.env` is empty. Transactions for bulk employee import and payroll runs work out of the box.
+Spreadsheets and fragmented HR tools break down on payroll compliance, auditability, and role privacy. PeopleCore unifies daily HR operations with strict enterprise controls.
+
+### 👥 For Employees & Managers (Self-Service & Speed)
+- **Server-Time Attendance (`UTC+6`):** Tamper-resistant web check-in/out using server timestamps, flexible/fixed/overnight shift awareness, and missed-punch correction workflows.
+- **Ledger-Backed Leave:** Real-time balances for Annual, Sick, Casual, and Unpaid leave with full-day, half-day, and hourly requests excluding weekends and scoped holidays.
+- **Instant Payslips & HR Letters:** Self-service access to published payslips and verified official letters (`DP-LTR-YYYY-NNNN`).
+- **24h SLA Approvals Inbox:** Unified manager and HR review queue with active delegation support.
+
+### 🏢 For HR, Payroll & Governance (Compliance & Zero Trust)
+- **Strict Segregation of Duties (`FR-PAY-14`, `BR-06`):** Payroll preparers cannot approve or lock their own payroll runs—independent Finance sign-off is enforced server-side.
+- **Zero-Trust Access & Privacy:** Argon2id password hashing, sliding `httpOnly` `SameSite=Strict` session cookies, `X-Requested-With` CSRF protection, RBAC + record-level scoping, and AES-256-GCM encryption for bank accounts & TINs.
+- **Secure Private Document Vault:** `PDF`, `PNG`, `JPG`, `DOCX` uploads (≤ 10 MB) validated via magic bytes, stored outside web root, and streamed only through permission-checked endpoints.
+- **Immutable Audit Trail:** Append-only logging across authentication, role changes, employee lifecycle, payroll state transitions, and access denials.
+
+---
+
+## 🔑 Demo Login Credentials
+
+> **Security Policy (`FR-AUTH-01`, `FR-AUTH-07`):** Public self-signup and Google SSO are disabled. Accounts are provisioned by administrators and activated via single-use `/activate?token=...` links.
+
+**Default Password for all seeded accounts:** `PeopleCore#2026` *(configured via `SEED_PASSWORD` in `server/.env`)*
+
+| Role / Persona | Email | Password | Access Scope & Best Used For |
+| --- | --- | --- | --- |
+| **Master Admin** | `masteradmin@datapollex.com` | `PeopleCore#2026` | All 7 RBAC roles — full access across every module |
+| **HR Admin** | `hr@datapollex.com` | `PeopleCore#2026` | HR master data, org chart, attendance, leave, letters |
+| **HR + Payroll Officer** | `nadia.rahman@datapollex.com` | `PeopleCore#2026` | Payroll preparation, HR operations & manager inbox |
+| **Finance Approver** | `meera.sen@datapollex.com` | `PeopleCore#2026` | Independent payroll approval, locking & finance sign-off |
+| **Engineering Manager** | `tariq.hassan@datapollex.com` | `PeopleCore#2026` | Scoped team approvals & department records |
+| **Executive Manager** | `zayed.chowdhury@datapollex.com` | `PeopleCore#2026` | Executive org root & leadership approvals |
+| **Employee (Probation)** | `farah.chowdhury@datapollex.com` | `PeopleCore#2026` | Employee self-service (probation, missing bank exception) |
+| **Employee (Night Shift)** | `imran.kabir@datapollex.com` | `PeopleCore#2026` | Employee self-service (overnight shift & overtime) |
+| **System Admin** | `admin@datapollex.com` | `PeopleCore#2026` | RBAC matrix, user provisioning, system health (no salary edits) |
+| **Auditor** | `auditor@datapollex.com` | `PeopleCore#2026` | Read-only reports & immutable audit log inspection |
+
+> 📌 **Payroll Testing Tip (`FR-PAY-14`):** `PR-2026-12` is prepared by **Nadia** (`nadia.rahman@datapollex.com`) and cannot be self-approved. Sign in as **Meera** (`meera.sen@datapollex.com`) to approve and lock the run.
+
+---
+
+## 🏗️ Technical Stack & Architecture
+
+| Layer | Technologies & Tools |
+| --- | --- |
+| **Frontend Client** | Next.js 16.5 (App Router), React 19.3, TypeScript 7.0, Lucide Icons, Custom CSS Design System |
+| **Backend Server** | Node.js 20.9+, Express 5.3 (ESM TypeScript), Argon2id, JWT (`httpOnly` cookies), Zod, Helmet |
+| **Database & Storage** | MongoDB Atlas / Mongoose 9.13 (Replica Set transactions), AES-256-GCM field encryption, Local Private File Vault |
+
+### 📁 Repository Structure
+
+```text
+PeopleCore/
+├── client/src/
+│   ├── app/(auth)/        # Public auth routes (/login, /activate, /forgot-password, /reset-password)
+│   ├── app/(app)/         # Authenticated workspace routes (/, /organization, /employees, /attendance, /leave, /payroll, /approvals, /reports, /recruitment, /performance, /training, /assets)
+│   ├── views/             # Feature page modules mapped 1-to-1 with Figma & SRS
+│   ├── components/        # Responsive shell Layout, AuthFrame, EmployeeDocs, shared UI primitives
+│   └── lib/               # Fetch API wrapper (CSRF header + cookies), Auth context, Asia/Dhaka formatters
+├── server/src/
+│   ├── config/            # DB connector (Atlas URI or embedded rs0), RBAC permissions, notification catalog
+│   ├── middleware/        # Sliding JWT cookie auth, CSRF custom-header guard, RBAC & record scoping
+│   ├── models/            # Mongoose schemas (Employee, Attendance, Leave, Payroll, Workflow, AuditLog, Org, Letter, User, Release2)
+│   ├── routes/            # Modular Express 5 REST routers
+│   ├── services/          # Business engines (payroll, leave, attendance, approvals, letters, alerts, storage)
+│   └── utils/             # Audit logger, AES-256-GCM crypto, company-timezone dates, CSV/HTML helpers
+└── server/test/           # Automated integration & security test suite (node:test + supertest)
+```
+
+---
+
+## ⚡ Quickstart (Local Development)
+
+For local development, if `MONGO_URI` in `server/.env` is left empty, the server automatically starts an embedded MongoDB replica set (`mongodb-memory-server`) with transactions and demo seed data ready out of the box.
 
 ### Prerequisites
-- **Node.js 20.9+** (required by Next.js 16)
+- **Node.js 20.9+**
 - Optional (for persistent storage): **MongoDB Atlas** or a native **MongoDB 7+ replica set (`rs0`)**
 
-### 1. Start the API server (`http://localhost:5000`)
+### 1. Start the Backend API (`http://localhost:5000`)
 
 ```bash
 cd server
-cp .env.example .env   # Already pre-configured for embedded DB + auto-seed on start
+cp .env.example .env
 npm install
 npm run dev
 ```
 
-When `MONGO_URI` is empty and `SEED_ON_START=true`, the server boots an embedded replica set, seeds all demo records, and listens on `http://localhost:5000`.
+When `MONGO_URI` is empty and `SEED_ON_START=true`, the server boots an embedded replica set, seeds all 10 accounts and demo data, and listens on `http://localhost:5000`.
 
-### 2. Start the web client (`http://localhost:5173`)
+### 2. Start the Frontend Client (`http://localhost:5173`)
 
 ```bash
 cd client
@@ -34,97 +117,65 @@ npm install
 npm run dev
 ```
 
-Open **`http://localhost:5173`**. Next.js proxies `/api/*` requests to `API_ORIGIN` (default `http://localhost:5000`).
+Open **`http://localhost:5173`** — Next.js proxies all `/api/*` requests to `API_ORIGIN` (default `http://localhost:5000`).
 
----
+### 3. Persistent Database Mode (Optional)
 
-## Persistent Database Mode (Optional: MongoDB Atlas or Native `mongod`)
-
-To persist data across restarts instead of using the embedded in-memory replica set, set `MONGO_URI` in `server/.env` to a MongoDB Atlas cluster or a local `mongod --replSet rs0` instance:
-
-```env
-MONGO_URI=mongodb://localhost:27017/peoplecore?replicaSet=rs0&directConnection=true
-JWT_SECRET=<64-char-hex>
-ENCRYPTION_KEY=<64-char-hex>
-```
-
-Generate secrets with:
+Set `MONGO_URI` in `server/.env` to your MongoDB Atlas URI or local replica-set URI, generate strong secrets, and seed manually if needed:
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
-
-To seed an empty persistent database manually:
-
-```bash
 npm --prefix server run seed
 ```
 
 ---
 
-## Seeded Accounts
+## ☁️ Production Deployment (Vercel + Render + Atlas)
 
-All seeded accounts use `SEED_PASSWORD` from `server/.env` (default in `.env.example`: `PeopleCore#2026`). Public self-registration and Google SSO are disabled (`FR-AUTH-01`, `FR-AUTH-07`); new accounts are provisioned by administrators and activated via single-use `/activate?token=...` links.
+### Backend (`server/` on Render)
+- **Root Directory:** `server`
+- **Build Command:** `npm install --include=dev && npm run build`
+- **Start Command:** `npm start`
+- **Health Check:** `/api/health` (`https://peoplecore-iwl9.onrender.com/api/health`)
+- **Required Environment Variables:**
+  - `NODE_ENV=production`
+  - `MONGO_URI=<your-mongodb-atlas-uri-with-db-name>`
+  - `CLIENT_URL=<your-vercel-url-without-trailing-slash>`
+  - `JWT_SECRET=<64-char-hex>`
+  - `ENCRYPTION_KEY=<64-char-hex>`
+  - `COMPANY_TZ=Asia/Dhaka`
+  - `COMPANY_UTC_OFFSET=+06:00`
+  - `SEED_ON_START=true` *(set to `false` after initial seed)*
+  - `SEED_PASSWORD=PeopleCore#2026` *(no surrounding quotes)*
 
-| Email | Role(s) | Primary Use |
-|---|---|---|
-| `masteradmin@datapollex.com` | Master Admin (all 7 RBAC roles) | Full system access across all modules |
-| `hr@datapollex.com` | HR Admin, Manager, Employee | HR master data, org, leave, attendance, letters |
-| `nadia.rahman@datapollex.com` | HR Admin, Payroll Officer, Manager, Employee | Payroll preparation & HR operations |
-| `meera.sen@datapollex.com` | Finance Approver, Manager, Employee | Independent payroll approval & locking |
-| `tariq.hassan@datapollex.com` | Department Manager, Employee | Scoped team approvals & records |
-| `zayed.chowdhury@datapollex.com` | Department Manager, Employee | Executive org root |
-| `farah.chowdhury@datapollex.com` | Employee | Employee self-service (probation, missing bank flag) |
-| `imran.kabir@datapollex.com` | Employee | Employee self-service (overnight shift) |
-| `admin@datapollex.com` | System Administrator | RBAC, user provisioning, system health (no salary edit) |
-| `auditor@datapollex.com` | Management / Auditor | Read-only reports & immutable audit log |
-
-> **Segregation of Duties (`FR-PAY-14`, `BR-06`):** `PR-2026-12` is prepared by Nadia and cannot be approved or locked by the preparer. Sign in as **Meera** (`meera.sen@datapollex.com`) to approve and lock it.
-
----
-
-## Architecture & Module Map
-
-```text
-peoplecore-next/
-├── client/src/
-│   ├── app/(auth)/        # Public auth routes (/login, /activate, /forgot-password, /reset-password)
-│   ├── app/(app)/         # Authenticated workspace routes
-│   ├── views/             # Page views (Dashboard, Organization, Employees, Attendance, Leave, Payroll, Approvals, Reports, Release2)
-│   ├── components/        # Layout shell, AuthFrame, EmployeeDocs, shared UI primitives
-│   └── lib/               # API client (CSRF header + cookie session), auth context, Asia/Dhaka formatters
-├── server/src/
-│   ├── config/            # DB connection (URI or embedded rs0), RBAC matrix, notification catalog
-│   ├── middleware/        # Sliding JWT cookie auth, CSRF custom-header guard, RBAC & record-scope enforcement
-│   ├── models/            # Mongoose schemas (Employee, Attendance, Leave, Payroll, Workflow, AuditLog, Org, Letter, User, Release2)
-│   ├── routes/            # Express 5 routers per module
-│   ├── services/          # Business logic (payroll, leave, attendance, approvals, letters, alerts, private file storage)
-│   └── utils/             # Audit logger, AES-256-GCM field encryption, company-timezone dates, CSV/HTML helpers
-└── server/test/           # Integration & security test suite (node:test + supertest)
-```
+### Frontend (`client/` on Vercel)
+- **Root Directory:** `client`
+- **Framework Preset:** `Next.js`
+- **Required Environment Variable:**
+  - `API_ORIGIN=https://peoplecore-iwl9.onrender.com` *(no trailing slash; **redeploy** after adding/updating so Next.js `rewrites()` picks it up at build time)*
 
 ---
 
-## SRS Coverage (`DP-PC-SRS-001 v1.0`)
+## 📋 SRS Coverage (`DP-PC-SRS-001 v1.0`)
 
-### Release 1
-- **Authentication & Access Control (`AUTH`):** Argon2id password hashing, sliding `httpOnly` `SameSite=Strict` session cookies, `X-Requested-With` CSRF guard, per-IP rate limiting + account lockout, single-use reset/activation tokens, `logout-all` session revocation, server-side RBAC matrix + record scoping, self-approval prevention (`FR-AUTH-09`), and admin user provisioning/role assignment/suspension/deactivation (`FR-AUTH-04`, `FR-AUTH-07`).
-- **Organization (`ORG`):** Branches, departments, grades, designations, scoped org chart with cycle/self-report validation, and versioned company policy settings (`Asia/Dhaka` / `UTC+6`).
-- **Employee Lifecycle & Documents (`EMP`):** Directory search/filter/export, bulk CSV import with preview, row validation and transactional commit, lifecycle transitions (`preboarding → probation → active → notice → exited → archived`), effective-dated job history, encrypted + masked bank/TIN fields, private file storage (`PDF`, `PNG`, `JPG`, `DOCX` ≤ 10 MB with magic-byte inspection & `setScanner()` AV hook), onboarding/exit clearance checklists with evidence & final settlement tracking, and versioned HR letters (`DP-LTR-YYYY-NNNN`).
-- **Attendance & Shifts (`ATT`):** Server-timestamp web check-in/out, biometric CSV import with deduplication, fixed/flexible/overnight shifts, grace/half-day/overtime derivation, and missed-punch correction workflow.
-- **Leave & Holidays (`LEV`):** Ledger-backed balances, full-day/half-day/hourly applications, working-day calculation excluding weekends & scoped holidays, multi-step manager → HR routing, cancellation with balance restoration, team calendar, and idempotent accrual & year-end carry-forward reconciliation.
-- **Payroll & Payslips (`PAY`):** Controlled states (`draft → calculated → review → pending_approval → approved → locked` + `cancelled`), strict preparer/approver segregation of duties, proration, approved overtime, unpaid leave, loans/advances management, exception flags, bank file & accounting journal CSV exports with checksums, and employee payslips.
-- **Approvals, Notifications, Reporting & Audit (`APR`, `NOT`, `REP`, `AUD`, `ADM`):** Consolidated inbox with 24h SLA tracking and delegation, policy announcement acknowledgments, per-user notification preferences (mandatory notices enforced), versioned templates, email retry worker, 6-hour milestone alert scheduler, scoped reports (`headcount`, `payroll_register`, `attendance_leave`, `approval_status`) exported as CSV or printable HTML, append-only audit log, RBAC matrix, and system health.
+### Release 1 (Core HRMS)
+- **Authentication & Access Control (`AUTH`):** Argon2id hashing, sliding `httpOnly` `SameSite=Strict` cookies, `X-Requested-With` CSRF guard, IP rate limiting + lockout, single-use reset/activation tokens, `logout-all`, RBAC matrix + record scoping, self-approval prevention (`FR-AUTH-09`), and admin provisioning (`FR-AUTH-04`, `FR-AUTH-07`).
+- **Organization (`ORG`):** Branches, departments, grades, designations, cycle-validated org chart, and versioned company policy settings (`Asia/Dhaka` / `UTC+6`).
+- **Employee Lifecycle & Documents (`EMP`):** Directory search/filter/export, transactional CSV import with preview, lifecycle transitions (`preboarding → probation → active → notice → exited → archived`), effective-dated job history, AES-256-GCM encrypted + masked bank/TIN fields, private file storage with AV hook, onboarding/exit clearance, and versioned HR letters (`DP-LTR-YYYY-NNNN`).
+- **Attendance & Shifts (`ATT`):** Server-timestamp check-in/out, biometric CSV import with deduplication, fixed/flexible/overnight shifts, grace/half-day/overtime derivation, and missed-punch correction workflow.
+- **Leave & Holidays (`LEV`):** Ledger-backed balances, full-day/half-day/hourly applications, working-day calculation excluding weekends & scoped holidays, multi-step Manager → HR routing, balance-restoring cancellations, team calendar, and accrual/carry-forward reconciliation.
+- **Payroll & Payslips (`PAY`):** Controlled workflow (`draft → calculated → review → pending_approval → approved → locked` / `cancelled`), preparer/approver segregation, proration, approved overtime, unpaid leave, loans/advances, exception flags, bank & journal CSV exports with checksums, and employee payslips.
+- **Approvals, Notifications, Reports & Audit (`APR`, `NOT`, `REP`, `AUD`, `ADM`):** Consolidated inbox with 24h SLA & delegation, policy acknowledgments, notification preferences, versioned templates, email retry worker, 6h milestone alert scheduler, scoped CSV/HTML reports, append-only audit log, and system health.
 
-### Release 2 (Outside Release 1 Acceptance)
-- Recruitment pipeline with candidate-to-employee conversion (`FR-REC-01`)
-- Appraisal cycles (`FR-PER-01`)
-- Training courses & enrollments (`FR-TRN-01`)
-- Asset inventory, assignment, returns & exit clearance (`FR-AST-01`)
+### Release 2 (Extended Modules)
+- **Recruitment (ATS):** Job requisitions, candidate pipeline, and one-click conversion to employee (`FR-REC-01`).
+- **Performance:** Appraisal cycles & employee reviews (`FR-PER-01`).
+- **Training:** Training courses & enrollment tracking (`FR-TRN-01`).
+- **Assets:** Asset inventory, assignments, returns & exit clearance tracking (`FR-AST-01`).
 
 ---
 
-## Verification Commands
+## 🧪 Verification & Security Notes
 
 ```bash
 # Type-check & production build
@@ -133,21 +184,16 @@ npm --prefix server run build
 npm --prefix client run typecheck
 npm --prefix client run build
 
-# Automated test suite (50 tests; uses embedded replica set by default, or MONGO_URI_TEST if set)
+# Automated test suite (uses embedded replica set by default, or MONGO_URI_TEST)
 npm --prefix server test
 ```
 
----
-
-## File Storage & Security Notes
-- Uploaded documents are stored outside web root under `UPLOAD_DIR` (default `server/uploads`) with random keys and streamed only through permission-checked, audited endpoints (`X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`).
-- `server/src/services/storage.ts` exposes `setScanner()` for integrating ClamAV or an equivalent AV engine (the default scanner checks for the EICAR signature).
-- In production, set `NODE_ENV=production`, strong `JWT_SECRET` and `ENCRYPTION_KEY`, HTTPS/TLS termination, and volume-level encryption on MongoDB and `UPLOAD_DIR`.
+- **Private Uploads (`UPLOAD_DIR`):** Defaults to `server/uploads` with randomized keys and `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`. `server/src/services/storage.ts` exposes `setScanner()` for ClamAV/AV integration (default checks EICAR signature).
+- **Pending Stakeholder Decisions (`OD-01` – `OD-14`):** MFA provider (`OD-10`), final bank/accounting CSV column specs (`OD-01`, `OD-07`, `IF-ACCT-01`), native PDF/XLSX export (`FR-EMP-06`, `FR-REP-02`), and transactional SMTP/AV provider (`IF-EMAIL-01`, `OD-14`).
 
 ---
 
-## Pending Stakeholder Decisions (`OD-01` – `OD-14`)
-- **MFA & Enterprise SSO (`OD-10`):** MFA UI placeholder is in place; method and mandatory role list await security sign-off.
-- **Jurisdiction Tax Rules, Bank Layout & Accounting Mapping (`OD-01`, `OD-07`, `IF-ACCT-01`):** Placeholder salary-structure tax component and generic CSV formats are used until bank/accounting specs are finalized.
-- **XLSX & Native PDF (`FR-EMP-06`, `FR-REP-02`):** CSV and CSP-hardened printable HTML (`window.print()`) are currently implemented.
-- **Transactional Email & Malware Scanner (`IF-EMAIL-01`, `OD-14`):** Dev mode logs links to the server console and uses the built-in `setScanner()` hook.
+<div align="center">
+  <p>Built by <a href="https://github.com/Developer-Moy"><b>Developer-Moy</b></a> &amp; Team PeopleCore</p>
+  <p>DataPollex Human Resource Management System · <b>DP-PC-SRS-001 v1.0</b></p>
+</div>
