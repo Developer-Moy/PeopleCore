@@ -267,7 +267,7 @@ router.get(
     }
 
     // Fallback to embedded run.lines (e.g. seeded runs).
-    let lines = run.lines ?? [];
+    let lines = [...(run.lines ?? [])];
     if (checkFilter) lines = lines.filter((l) => l.check === checkFilter);
     if (search) {
       lines = lines.filter(
