@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { Menu, X } from 'lucide-react';
 import { useAuth, useUser } from '@/lib/auth';
 import { api, useApi } from '@/lib/api';
 import { errorMessage } from '@/lib/forms';
@@ -213,10 +214,15 @@ export default function Layout({ children }: { children: ReactNode }) {
   const showR2 = can('r2.read');
   const roleLabel = user.roleLabels.find((r) => r !== 'Employee') || user.roleLabels[0];
   const pending = inbox.data?.counts?.all ?? 0;
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
 
   const isActive = (to: string) => (to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`));
   const link = (n: NavItem) => (
-    <Link key={n.to} href={n.to} className={`nav-link ${isActive(n.to) ? 'active' : ''}`} aria-current={isActive(n.to) ? 'page' : undefined}>
+    <Link key={n.to} href={n.to} className={`nav-link ${isActive(n.to) ? 'active' : ''}`} aria-current={isActive(n.to) ? 'page' : undefined} onClick={() => setMenuOpen(false)}>
       <Icon name={n.icon} size={20} />
       {n.label}
       {n.badge && pending > 0 && <span className="count">{pending}</span>}
@@ -225,15 +231,21 @@ export default function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="shell">
-      <aside className="sidebar" aria-label="Primary">
+      {menuOpen && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+      <aside className={`sidebar ${menuOpen ? 'open' : ''}`} aria-label="Primary">
         <div>
-          <Link href="/" className="brand">
-            <img src="/icons/logo.svg" alt="" />
-            <div>
-              <div className="brand-name">PeopleCore</div>
-              <div className="brand-sub">DataPollex HRMS</div>
-            </div>
-          </Link>
+          <div className="brand-row">
+            <Link href="/" className="brand" onClick={() => setMenuOpen(false)}>
+              <img src="/icons/logo.svg" alt="" />
+              <div>
+                <div className="brand-name">PeopleCore</div>
+                <div className="brand-sub">DataPollex HRMS</div>
+              </div>
+            </Link>
+            <button type="button" className="icon-btn sidebar-close" aria-label="Close navigation" onClick={() => setMenuOpen(false)}>
+              <X size={18} />
+            </button>
+          </div>
           <nav className="nav">
             {visible.map(link)}
             {showR2 && <div className="nav-section">Release 2 Modules</div>}
@@ -258,6 +270,9 @@ export default function Layout({ children }: { children: ReactNode }) {
       </aside>
       <div className="main">
         <header className="topbar">
+          <button type="button" className="icon-btn menu-btn" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+            <Menu size={20} />
+          </button>
           <GlobalSearch />
           <div className="top-right">
             <Notifications />
