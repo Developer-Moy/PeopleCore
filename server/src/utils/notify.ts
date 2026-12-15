@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import { getDefaultTemplate, normalizeEventKey } from '../config/notifications.js';
 import { Notification, NotificationTemplate } from '../models/Workflow.js';
 import User, { type ChannelPrefs } from '../models/User.js';
+import type { Role } from '../config/permissions.js';
 import { escalateOverdueRequests } from '../services/approvals.js';
 
 const MAX_EMAIL_ATTEMPTS = 3;
@@ -103,6 +104,32 @@ export async function notify(
 /**
  * Compatibility helper for attendance/leave modules: notify users linked to employee IDs.
  */
+
+/**
+ * Compatibility helper for milestone alerts: notify explicit user IDs with optional dedupe key.
+ */
+export async function notifyUsers(
+  userIds: Array<string | Types.ObjectId | null | undefined>,
+  payload: { event: string; title: string; body?: string; link?: string; key?: string }
+): Promise<number> {
+  const ids = [...new Set(userIds.filter(Boolean).map(String))];
+  if (!ids.length) return 0;
+  let count = 0;
+  for (const id of ids) {
+    if (payload.key && (await Notification.exists({ user: id, key: payload.key }))) continue;
+    await notify(payload.event, id, {
+      title: payload.title,
+      body: payload.body ?? '',
+      link: payload.link,
+    });
+    if (payload.key) {
+      await Notification.updateOne({ user: id, event: payload.event, title: payload.title, key: { $exists: false } }, { $set: { key: payload.key } });
+    }
+    count += 1;
+  }
+  return count;
+}
+
 export async function notifyEmployees(
   employeeIds: Array<string | Types.ObjectId>,
   payload: { event: string; title: string; body?: string; link?: string }
@@ -130,7 +157,7 @@ export async function notifyRole(
   payload: { event: string; title: string; body?: string; link?: string }
 ): Promise<void> {
   try {
-    const users = await User.find({ roles: role, status: 'active' }, '_id').lean();
+    const users = await User.find({ roles: role as Role, status: 'active' }, '_id').lean();
     for (const user of users) {
       await notify(payload.event, user._id, {
         title: payload.title,

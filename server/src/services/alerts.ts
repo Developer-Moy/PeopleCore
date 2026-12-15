@@ -90,7 +90,7 @@ export async function runMilestoneAlerts(now: Date = new Date()): Promise<AlertR
   for (const a of overdue) {
     const step = a.steps[a.currentStep];
     if (!step?.dueAt || step.dueAt > now) continue;
-    const targets = step.approverRole ? await usersFor({ roles: [step.approverRole] }) : await usersFor({ employees: [step.delegateTo || step.approver] });
+    const targets = step.approverRole ? await usersFor({ roles: [step.approverRole] }) : await usersFor({ employees: [step.approver] });
     // Never remind the requester about their own request (FR-AUTH-09).
     const requesterUsers = new Set((await usersFor({ employees: [a.requester] })).map(String));
     counts.approvals += await notifyUsers(targets.filter((u) => !requesterUsers.has(String(u))), {

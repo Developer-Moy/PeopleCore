@@ -502,7 +502,7 @@ async function assertCanActOnCurrentStep(
     if (step.approver && delegator.employee && String(step.approver) === String(delegator.employee)) {
       return;
     }
-    if (step.approverRole && delegator.roles.includes(step.approverRole)) {
+    if (step.approverRole && (delegator.roles as string[]).includes(step.approverRole)) {
       return;
     }
   }

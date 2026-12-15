@@ -111,6 +111,7 @@ const notificationSchema = new mongoose.Schema(
     title: { type: String, required: true },
     body: String,
     link: String,
+    key: String,
     read: { type: Boolean, default: false },
     readAt: Date,
     channel: {
